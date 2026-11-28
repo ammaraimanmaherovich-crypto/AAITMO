@@ -1,0 +1,70 @@
+@startuml
+title П3 — Запись и оплата урока гитары\nОбъектная диаграмма последовательности
+hide footbox
+actor "Ученик" as Student
+participant "view : BookingView" as View
+participant "controller : BookingController" as Controller
+participant "schedule : Schedule" as Schedule
+participant "payment : PaymentService" as Payment
+participant "booking : Booking" as Booking
+actor "Педагог" as Teacher
+
+Student -> View: Открывает запись на урок
+View -> Controller: get_free_slots()
+activate Controller
+Controller -> Schedule: get_free_slots()
+Schedule --> Controller: free_slots
+Controller --> View: free_slots
+deactivate Controller
+View --> Student: Показывает доступное время
+
+Student -> View: Выбирает время и подтверждает оплату
+View -> Controller: book_lesson(student_id, slot_id)
+activate Controller
+Controller -> Schedule: hold_slot(slot_id)
+Schedule --> Controller: hold_ok
+note over Schedule
+Временное удержание защищает от
+одновременной оплаты одного окна
+Запись ещё не подтверждена
+end note
+
+alt Окно уже занято
+    Controller --> View: slot_unavailable
+    View --> Student: Предлагает выбрать другое время
+else Окно временно удержано
+    Controller -> Payment: pay(student_id, slot_id)
+    Payment --> Controller: payment_result
+    alt Оплата успешна
+        create Booking
+        Controller -> Booking: Booking(student_id, slot_id, payment_id)
+        note over Booking
+        Хранит ученика, время и платёж
+        Состояние записи: confirmed
+        end note
+        Controller -> Schedule: confirm_slot(slot_id, booking)
+        Schedule --> Controller: confirmed
+        Controller --> View: booking
+        View --> Student: Подтверждает запись на урок
+    else Оплата не прошла или отменена
+        Controller -> Schedule: release_slot(slot_id)
+        Schedule --> Controller: released
+        Controller --> View: payment_failed
+        View --> Student: Запись не подтверждена
+    end
+end
+deactivate Controller
+
+Teacher -> View: Открывает расписание
+View -> Controller: get_bookings()
+Controller -> Schedule: get_bookings()
+Schedule --> Controller: confirmed_bookings
+Controller --> View: confirmed_bookings
+View --> Teacher: Показывает оплаченные записи
+
+legend bottom
+Объекты обозначены как имя : Класс
+Сплошная стрелка — вызов метода, пунктирная — результат
+Удержание окна — техническое решение для защиты от двойной записи
+endlegend
+@enduml
