@@ -7,6 +7,7 @@ participant "controller : BookingController" as Controller
 participant "schedule : Schedule" as Schedule
 participant "payment : PaymentService" as Payment
 participant "booking : Booking" as Booking
+participant "Внешняя платёжная система" as Provider <<external>>
 actor "Педагог" as Teacher
 
 Student -> View: Открывает запись на урок
@@ -33,7 +34,20 @@ alt Окно уже занято
     Controller --> View: slot_unavailable
     View --> Student: Предлагает выбрать другое время
 else Окно временно удержано
-    Controller -> Payment: pay(student_id, slot_id)
+    Controller -> Payment: pay(student_id, slot_id, amount, order_id)
+    Payment -> Provider: create_payment(amount, order_id)
+    Provider --> Payment: payment_url
+    Payment --> Controller: payment_url
+    Controller --> View: payment_url
+    View --> Student: Ссылка на защищённую страницу оплаты
+    Student -> Provider: Оплачивает на странице сервиса
+    Provider -> Payment: webhook(payment_id, status)
+    Payment -> Provider: get_payment(payment_id)
+    Provider --> Payment: Подтверждённый статус, сумма и order_id
+    note over Payment
+    Проверяет уведомление, сумму и заказ
+    Повторное уведомление не создаёт новую запись
+    end note
     Payment --> Controller: payment_result
     alt Оплата успешна
         create Booking
