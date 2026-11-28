@@ -318,7 +318,15 @@ def main():
     for slot in ["01.12.2026 16:00", "01.12.2026 17:00", "03.12.2026 16:00"]:
         schedule.add_slot(slot)
     controller = BookingController(schedule, PaymentService())
-    auth = AuthService(Path(__file__).with_name("accounts.local.json"))
+    # Thonny может запускать содержимое редактора без переменной __file__.
+    script_file = globals().get("__file__")
+    if script_file:
+        account_path = Path(script_file).resolve().with_name("accounts.local.json")
+    else:
+        account_dir = Path.home() / ".itmo-guitar"
+        account_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        account_path = account_dir / "accounts.local.json"
+    auth = AuthService(account_path)
     if not auth.users:
         print("Первый запуск на компьютере владельца: создайте пароль педагога.")
         print("Логин педагога: teacher. Не используйте пароль от других сервисов.")
