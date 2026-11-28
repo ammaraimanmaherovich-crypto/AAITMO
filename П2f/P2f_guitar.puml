@@ -1,0 +1,33 @@
+@startuml
+title Запись на урок гитары — взаимодействие функций
+
+participant "main()" as Main
+participant "get_free_slots()" as Slots
+participant "select_slot()" as Select
+participant "pay_lesson()" as Pay
+participant "save_booking()" as Save
+
+Main -> Slots: get_free_slots()
+Slots --> Main: free_slots — свободные окна
+
+Main -> Select: select_slot(free_slots)
+Select --> Main: selected_slot — выбранное окно
+
+Main -> Pay: pay_lesson(student_id, selected_slot)
+Pay --> Main: payment_ok — результат оплаты
+
+alt Оплата прошла
+    Main -> Save: save_booking(student_id, selected_slot)
+    Save --> Main: booking_id — номер записи
+    note over Save
+        Сохраняет запись
+        и закрывает окно для других
+    end note
+else Оплата не прошла
+    note over Main
+        Запись не подтверждается
+        Окно остаётся свободным
+    end note
+end
+
+@enduml
