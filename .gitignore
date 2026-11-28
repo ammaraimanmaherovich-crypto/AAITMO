@@ -2,3 +2,6 @@
 __pycache__/
 *.pyc
 .venv/
+
+accounts.local.json
+accounts.local.tmp

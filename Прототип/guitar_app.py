@@ -2,6 +2,67 @@
 Данные хранятся в памяти до закрытия программы. Скидка 10% — учебный пример.
 """
 
+import hashlib
+import hmac
+import json
+import os
+from pathlib import Path
+
+
+class AuthService:
+    """Учебные аккаунты. В файле только соль и хеш пароля, без самого пароля."""
+    def __init__(self, path):
+        self.path = Path(path)
+        self.users = json.loads(self.path.read_text(encoding="utf-8")) if self.path.exists() else {}
+
+    def _save(self):
+        temporary = self.path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(self.users, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.chmod(temporary, 0o600)
+        temporary.replace(self.path)
+
+    def _create(self, username, password, role):
+        username = username.strip().lower()
+        if not username or username in self.users:
+            raise ValueError("Логин пустой или уже занят")
+        if len(password) < 8:
+            raise ValueError("Пароль должен содержать минимум 8 символов")
+        salt = os.urandom(16)
+        digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 200000)
+        self.users[username] = {"role": role, "salt": salt.hex(), "hash": digest.hex()}
+        self._save()
+
+    def setup_teacher(self, password):
+        if self.users:
+            raise ValueError("Первоначальная настройка уже выполнена")
+        self._create("teacher", password, "teacher")
+
+    def register_student(self, username, password):
+        if "teacher" not in self.users:
+            raise ValueError("Сначала владелец должен настроить аккаунт педагога")
+        if username.strip().lower() == "teacher":
+            raise ValueError("Логин педагога зарезервирован")
+        self._create(username, password, "student")
+
+    def login(self, username, password):
+        username = username.strip().lower()
+        account = self.users.get(username)
+        if account:
+            digest = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(account["salt"]), 200000)
+            if hmac.compare_digest(digest.hex(), account["hash"]):
+                return {"username": username, "role": account["role"]}
+        raise ValueError("Неверный логин или пароль")
+
+
+def read_password(prompt):
+    # В Thonny ввод через Shell может быть виден. Это ограничение учебной консоли.
+    import sys
+    if sys.stdin.isatty():
+        from getpass import getpass
+        return getpass(prompt)
+    return input(prompt)
+
+
 PRICE = 150000  # Стоимость занятия в копейках: учебный пример 1500 рублей.
 DISCOUNT_PERCENT = 10
 
@@ -67,12 +128,34 @@ class BookingController:
     def __init__(self, schedule, payment):
         self.schedule = schedule
         self.payment = payment
+        self.current_user = None
+
+    def _require_login(self):
+        if self.current_user is None:
+            raise ValueError("Сначала войдите в аккаунт")
+
+    def _require_teacher(self):
+        self._require_login()
+        if self.current_user["role"] != "teacher":
+            raise ValueError("Доступ разрешён только педагогу")
+
+    def add_slot(self, slot):
+        self._require_teacher()
+        self.schedule.add_slot(slot)
+
+    def add_slot(self, slot_id):
+        self._require_teacher()
+        self.schedule.add_slot(slot_id)
 
     def get_free_slots(self):
         return self.schedule.get_free_slots()
 
     def get_bookings(self):
-        return self.schedule.get_bookings()
+        self._require_login()
+        bookings = self.schedule.get_bookings()
+        if self.current_user["role"] == "teacher":
+            return bookings
+        return [b for b in bookings if b.student_id == self.current_user["username"]]
 
     def calculate_price(self, count):
         if count < 1:
@@ -83,6 +166,9 @@ class BookingController:
         return total
 
     def book_lesson(self, student_id, slot_ids, successful):
+        self._require_login()
+        if self.current_user["role"] != "student" or student_id != self.current_user["username"]:
+            raise ValueError("Ученик может записать только себя")
         if not student_id.strip():
             raise ValueError("Укажите имя ученика")
         if not slot_ids or len(set(slot_ids)) != len(slot_ids):
@@ -106,11 +192,13 @@ class BookingController:
         return booking
 
     def add_note(self, booking, text):
+        self._require_teacher()
         if not text.strip():
             raise ValueError("Заметка пустая")
         booking.notes.append(text.strip())
 
     def send_material(self, booking, comment, filename):
+        self._require_teacher()
         # В прототипе сохраняется название материала; файл по сети не передаётся.
         if not filename.lower().endswith((".pdf", ".jpeg", ".jpg")):
             raise ValueError("Допустимы только PDF или JPEG")
@@ -118,8 +206,9 @@ class BookingController:
 
 
 class BookingView:
-    def __init__(self, controller):
+    def __init__(self, controller, auth):
         self.controller = controller
+        self.auth = auth
 
     def show_bookings(self, bookings):
         for number, booking in enumerate(bookings, 1):
@@ -129,7 +218,7 @@ class BookingView:
             print("Записей пока нет")
 
     def student_menu(self):
-        name = input("Имя ученика: ").strip()
+        name = self.controller.current_user["username"]
         action = input("1 — записаться, 2 — посмотреть свои материалы: ")
         if action == "2":
             for booking in self.controller.get_bookings():
@@ -160,9 +249,12 @@ class BookingView:
         print("Запись подтверждена" if booking else "Оплата не прошла, запись не создана")
 
     def teacher_menu(self):
+        self.controller._require_teacher()
+        self.controller._require_teacher()
+        self.controller._require_teacher()
         action = input("1 — добавить время, 2 — расписание, 3 — заметка ДЗ, 4 — материал: ")
         if action == "1":
-            self.controller.schedule.add_slot(input("Дата и время занятия: ").strip())
+            self.controller.add_slot(input("Дата и время занятия: ").strip())
             return
         bookings = self.controller.get_bookings()
         self.show_bookings(bookings)
@@ -184,18 +276,39 @@ class BookingView:
 
     def run(self):
         print("Учебный прототип записи на гитару")
-        print("Данные только на время запуска. Вход по имени без пароля.")
+        print("В Thonny ввод пароля может быть виден в Shell. Используйте учебный пароль.")
+        print("Учётные записи сохраняются локально; расписание только на время запуска.")
         while True:
-            role = input("\n1 — ученик, 2 — педагог, 0 — выход: ").strip()
             try:
-                if role == "0":
-                    break
-                if role == "1":
-                    self.student_menu()
-                elif role == "2":
-                    self.teacher_menu()
+                if self.controller.current_user is None:
+                    action = input("\n1 — вход, 2 — регистрация ученика, 0 — выход: ").strip()
+                    if action == "0":
+                        return
+                    if action not in ("1", "2"):
+                        raise ValueError("Выберите 0, 1 или 2")
+                    username = input("Логин: ").strip()
+                    password = read_password("Пароль: ")
+                    if action == "2":
+                        self.auth.register_student(username, password)
+                        print("Ученик зарегистрирован. Теперь войдите.")
+                    else:
+                        self.controller.current_user = self.auth.login(username, password)
+                        print("Вход выполнен. Роль:", self.controller.current_user["role"])
                 else:
-                    print("Выберите 0, 1 или 2")
+                    user = self.controller.current_user
+                    print("Аккаунт:", user["username"], "Роль:", user["role"])
+                    action = input("1 — действия, 9 — выйти из аккаунта, 0 — закрыть программу: ").strip()
+                    if action == "0":
+                        return
+                    if action == "9":
+                        self.controller.current_user = None
+                    elif action == "1":
+                        if user["role"] == "teacher":
+                            self.teacher_menu()
+                        else:
+                            self.student_menu()
+                    else:
+                        raise ValueError("Выберите 0, 1 или 9")
             except ValueError as error:
                 print("Ошибка:", error)
 
@@ -205,7 +318,21 @@ def main():
     for slot in ["01.12.2026 16:00", "01.12.2026 17:00", "03.12.2026 16:00"]:
         schedule.add_slot(slot)
     controller = BookingController(schedule, PaymentService())
-    BookingView(controller).run()
+    auth = AuthService(Path(__file__).with_name("accounts.local.json"))
+    if not auth.users:
+        print("Первый запуск на компьютере владельца: создайте пароль педагога.")
+        print("Логин педагога: teacher. Не используйте пароль от других сервисов.")
+        while not auth.users:
+            password = read_password("Новый учебный пароль (от 8 символов): ")
+            confirmation = read_password("Повторите пароль: ")
+            if password != confirmation:
+                print("Пароли не совпадают")
+                continue
+            try:
+                auth.setup_teacher(password)
+            except ValueError as error:
+                print("Ошибка:", error)
+    BookingView(controller, auth).run()
 
 
 if __name__ == "__main__":
